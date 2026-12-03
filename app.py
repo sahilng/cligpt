@@ -9,6 +9,8 @@ from terminal_input import read_message
 from rich.console import Console
 from rich.markdown import CodeBlock, Markdown
 from rich.syntax import Syntax
+from python_tool import PYTHON_TOOL, run_python
+from shell_tool import SHELL_TOOL, run_shell
 
 CYAN = "\033[36m"
 MAGENTA = "\033[35m"
@@ -23,10 +25,16 @@ OPENAI_API_KEY = env_values.get('OPENAI_API_KEY')
 MODEL = env_values.get('MODEL')
 STREAM = env_values.get('STREAM', '').lower().strip() == 'true'
 WEBSEARCH = env_values.get('WEBSEARCH', '').lower().strip() == 'true'
+PYTHON = (env_values.get('PYTHON') or '').lower().strip() == 'true'
+SHELL_ENABLED = (env_values.get('SHELL') or '').lower().strip() == 'true'
 MARKDOWN = env_values.get('MARKDOWN', 'true').lower().strip() == 'true'
 REASONING_EFFORT = (env_values.get('REASONING_EFFORT') or '').lower().strip() or 'low'
 
 TOOLS = [{"type": "web_search"}] if WEBSEARCH else []
+if PYTHON:
+    TOOLS.append(PYTHON_TOOL)
+if SHELL_ENABLED:
+    TOOLS.append(SHELL_TOOL)
 REASONING_OPTIONS = {"reasoning": {"effort": REASONING_EFFORT}}
 
 INSTRUCTIONS = (
@@ -45,6 +53,18 @@ INSTRUCTIONS = (
         "Use plain text and optional ANSI styling instead of Markdown formatting."
     )
 )
+if PYTHON:
+    INSTRUCTIONS += (
+        ' You can use run_python to write and execute Python locally and install '
+        'dependencies as needed. Use its output to check your work and correct '
+        'errors. Each call runs a fresh process; save files for persistent data.'
+        ' Do not use Python to execute shell commands or bypass shell approvals.'
+    )
+if SHELL_ENABLED:
+    INSTRUCTIONS += (
+        ' Use run_shell for shell commands. Every call requires user approval. '
+        'Respect declined commands and do not bypass approval with other tools.'
+    )
 
 console = Console()
 
@@ -53,13 +73,13 @@ class ResponseError(Exception):
     """A response failed, ended early, or contained no text to display."""
 
 
-def completed_text(response):
+def completed_text(response, allow_tool_calls=False):
     if response.status != 'completed':
         error = getattr(response, 'error', None)
         incomplete = getattr(response, 'incomplete_details', None)
         detail = getattr(error, 'message', None) or getattr(incomplete, 'reason', None)
         raise ResponseError(f'Response {response.status}' + (f': {detail}' if detail else '.'))
-    if not response.output_text:
+    if not response.output_text and not allow_tool_calls:
         raise ResponseError('The response completed without a text reply.')
     return response.output_text
 
@@ -104,35 +124,60 @@ def request_response(client, model, messages):
             spinning = False
 
     try:
-        response = client.responses.create(
-            model=model, instructions=INSTRUCTIONS, input=messages,
-            stream=STREAM, tools=TOOLS, **REASONING_OPTIONS,
-        )
-        if STREAM:
-            final_response = None
-            with response:
-                for event in response:
-                    if event.type == 'response.output_text.delta' and not MARKDOWN:
-                        if not plain_started:
-                            stop_spinner()
-                            print(CYAN, end='')
-                            plain_started = True
-                        print(event.delta, end='', flush=True)
-                    elif event.type == 'response.completed':
-                        final_response = event.response
-                    elif event.type in ('response.failed', 'response.incomplete'):
-                        completed_text(event.response)
-                    elif event.type == 'error':
-                        raise ResponseError(event.message)
-            if final_response is None:
-                raise ResponseError('The response stream ended before completion.')
-            final_output = completed_text(final_response)
-        else:
-            final_output = completed_text(response)
-        stop_spinner()
-        if not plain_started:
-            print_assistant_output(final_output)
-        return final_output
+        working_messages = list(messages)
+        for _ in range(20):
+            response = client.responses.create(
+                model=model, instructions=INSTRUCTIONS, input=working_messages,
+                stream=STREAM, tools=TOOLS, **REASONING_OPTIONS,
+            )
+            if STREAM:
+                final_response = None
+                with response:
+                    for event in response:
+                        if event.type == 'response.output_text.delta' and not MARKDOWN:
+                            if not plain_started:
+                                stop_spinner()
+                                print(CYAN, end='')
+                                plain_started = True
+                            print(event.delta, end='', flush=True)
+                        elif event.type == 'response.completed':
+                            final_response = event.response
+                        elif event.type in ('response.failed', 'response.incomplete'):
+                            completed_text(event.response)
+                        elif event.type == 'error':
+                            raise ResponseError(event.message)
+                if final_response is None:
+                    raise ResponseError('The response stream ended before completion.')
+                response = final_response
+            calls = [item for item in getattr(response, 'output', [])
+                     if item.type == 'function_call']
+            final_output = completed_text(response, allow_tool_calls=bool(calls))
+            if final_output:
+                stop_spinner()
+                if not plain_started:
+                    print_assistant_output(final_output)
+                elif calls:
+                    print()
+            if not calls:
+                messages[:] = working_messages
+                return final_output
+            working_messages.extend(item.model_dump(exclude_none=True) for item in response.output)
+            for call in calls:
+                if PYTHON and call.name == 'run_python':
+                    result = run_python(call.arguments, BASE_DIR)
+                elif SHELL_ENABLED and call.name == 'run_shell':
+                    stop_spinner()
+                    if plain_started:
+                        print(RESET)
+                        plain_started = False
+                    result = run_shell(call.arguments)
+                else:
+                    result = '{"error": "Unknown or disabled tool"}'
+                working_messages.append({
+                    'type': 'function_call_output', 'call_id': call.call_id,
+                    'output': result,
+                })
+        raise ResponseError('Tool call limit reached (20 rounds).')
     finally:
         stop_spinner()
         if plain_started:
@@ -152,12 +197,13 @@ def main():
                 print()
                 user_input = read_message()
                 user_message = {'role': 'user', 'content': user_input}
+                turn_messages = messages + [user_message]
                 try:
-                    final_output = request_response(client, model, messages + [user_message])
+                    final_output = request_response(client, model, turn_messages)
                 except (OpenAIError, ResponseError) as error:
                     print(f'Request failed: {error}')
                     continue
-                messages.extend([user_message, {'role': 'assistant', 'content': final_output}])
+                messages = turn_messages + [{'role': 'assistant', 'content': final_output}]
     except (KeyboardInterrupt, EOFError):
         print(f'{RESET}\n')
 

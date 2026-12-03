@@ -2,6 +2,7 @@ from contextlib import redirect_stdout
 from copy import deepcopy
 from io import StringIO
 from pathlib import Path
+import json
 import runpy
 from types import SimpleNamespace
 import unittest
@@ -10,8 +11,9 @@ from unittest.mock import Mock, patch
 from openai import APIConnectionError
 
 
-def response(text='answer', status='completed'):
+def response(text='answer', status='completed', output=None):
     return SimpleNamespace(output_text=text, status=status, error=None,
+                           output=output or [],
                            incomplete_details=SimpleNamespace(reason='max_output_tokens'))
 
 
@@ -64,7 +66,7 @@ class Client:
 
 class AppTest(unittest.TestCase):
     def run_app(self, results, *, streaming=True, markdown=True, websearch=True,
-                inputs=None, config=None, key_error=None):
+                inputs=None, config=None, key_error=None, python_runner=None):
         values = {'OPENAI_API_KEY': 'test', 'MODEL': 'test',
                   'STREAM': str(streaming), 'MARKDOWN': str(markdown),
                   'WEBSEARCH': str(websearch), 'REASONING_EFFORT': 'high'}
@@ -88,6 +90,7 @@ class AppTest(unittest.TestCase):
             'OpenAI': factory, 'yaspin': spinner, 'getpass': getpass,
             'input': ordinary_input,
             'read_message': Mock(side_effect=inputs or ['first\n', 'second\n', KeyboardInterrupt]),
+            **({'run_python': python_runner} if python_runner is not None else {}),
         }), redirect_stdout(output):
             app['main']()
         return SimpleNamespace(client=client, factory=factory, spinners=spinners,
@@ -216,3 +219,107 @@ class AppTest(unittest.TestCase):
         self.assertIn('completed without a text reply', run.output)
         self.assertEqual(run.client.calls[1]['input'], [{'role': 'user', 'content': 'second\n'}])
         self.assert_clean(run)
+
+    def test_python_calls_continue_and_preserve_tool_history(self):
+        for streaming in (False, True):
+            for markdown in (False, True):
+                with self.subTest(streaming=streaming, markdown=markdown):
+                    payload = {'type': 'function_call', 'name': 'run_python',
+                               'call_id': 'call_1', 'arguments': '{"code":"print(42)","dependencies":[]}'}
+                    call = SimpleNamespace(**payload, model_dump=Mock(return_value=payload))
+                    tool_response = response('', output=[call])
+                    results = ([Stream([SimpleNamespace(type='response.completed', response=tool_response)]),
+                                stream('42'), stream('followup')]
+                               if streaming else [tool_response, response('42'), response('followup')])
+                    runner = Mock(return_value='{"exit_code": 0, "output": "42"}')
+                    run = self.run_app(results, streaming=streaming, markdown=markdown,
+                                       config={'PYTHON': 'true'}, python_runner=runner)
+                    runner.assert_called_once()
+                    self.assertEqual(runner.call_args.args[0], payload['arguments'])
+                    first, continuation, followup = run.client.calls
+                    self.assertEqual(first['tools'][-1]['name'], 'run_python')
+                    self.assertEqual(continuation['input'][1], payload)
+                    self.assertEqual(continuation['input'][2], {
+                        'type': 'function_call_output', 'call_id': 'call_1',
+                        'output': runner.return_value,
+                    })
+                    self.assertEqual(followup['input'][:3], continuation['input'])
+                    self.assertEqual(followup['input'][3], {'role': 'assistant', 'content': '42'})
+                    self.assertIn('42', run.output)
+                    self.assert_clean(run)
+
+    def test_disabled_python_never_executes_unexpected_call(self):
+        payload = {'type': 'function_call', 'name': 'run_python',
+                   'call_id': 'call_1', 'arguments': '{}'}
+        call = SimpleNamespace(**payload, model_dump=Mock(return_value=payload))
+        runner = Mock()
+        run = self.run_app([response('', output=[call]), response('disabled')],
+                           streaming=False, inputs=['first\n', KeyboardInterrupt],
+                           python_runner=runner)
+        runner.assert_not_called()
+        self.assertIn('disabled tool', run.client.calls[1]['input'][2]['output'])
+
+    def test_failed_python_turn_is_excluded_from_history(self):
+        payload = {'type': 'function_call', 'name': 'run_python',
+                   'call_id': 'call_1', 'arguments': '{}'}
+        call = SimpleNamespace(**payload, model_dump=Mock(return_value=payload))
+        run = self.run_app([response('', output=[call]), response('partial', 'failed'),
+                            response('recovered')], streaming=False,
+                           config={'PYTHON': 'true'}, python_runner=Mock(return_value='{}'))
+        self.assertEqual(run.client.calls[2]['input'], [{'role': 'user', 'content': 'second\n'}])
+
+    def test_shell_approval_and_decline_in_all_output_modes(self):
+        for streaming in (False, True):
+            for markdown in (False, True):
+                for approved in (False, True):
+                    with self.subTest(streaming=streaming, markdown=markdown, approved=approved):
+                        payload = {'type': 'function_call', 'name': 'run_shell',
+                                   'call_id': 'shell_1', 'arguments': '{"command":"printf ok"}'}
+                        call = SimpleNamespace(**payload, model_dump=Mock(return_value=payload))
+                        tool_response = response('', output=[call])
+                        results = ([Stream([SimpleNamespace(type='response.completed', response=tool_response)]),
+                                    stream('done')] if streaming else [tool_response, response('done')])
+                        with patch('shell_tool.input', return_value='y' if approved else ''), \
+                                patch('shell_tool.run_command', return_value={'exit_code': 0}) as command:
+                            run = self.run_app(results, streaming=streaming, markdown=markdown,
+                                               config={'SHELL': 'true'}, inputs=['first\n', KeyboardInterrupt])
+                        self.assertEqual(command.call_count, int(approved))
+                        self.assertEqual(run.client.calls[0]['tools'][-1]['name'], 'run_shell')
+                        tool_result = json.loads(run.client.calls[1]['input'][2]['output'])
+                        self.assertEqual(tool_result['approved'], approved)
+                        self.assertIn('Command:', run.output)
+                        self.assert_clean(run)
+
+    def test_disabled_shell_never_prompts_or_executes(self):
+        payload = {'type': 'function_call', 'name': 'run_shell',
+                   'call_id': 'shell_1', 'arguments': '{"command":"printf ok"}'}
+        call = SimpleNamespace(**payload, model_dump=Mock(return_value=payload))
+        with patch('shell_tool.input') as prompt, patch('shell_tool.run_command') as command:
+            run = self.run_app([response('', output=[call]), response('disabled')],
+                               streaming=False, inputs=['first\n', KeyboardInterrupt])
+        prompt.assert_not_called()
+        command.assert_not_called()
+        self.assertIn('disabled tool', run.client.calls[1]['input'][2]['output'])
+
+    def test_multiple_tools_preserve_reasoning_and_approve_each_shell_call(self):
+        reasoning_payload = {'type': 'reasoning', 'id': 'rs_test', 'summary': []}
+        reasoning = SimpleNamespace(type='reasoning', model_dump=Mock(return_value=reasoning_payload))
+        payloads = [
+            {'type': 'function_call', 'name': 'run_python', 'call_id': 'python_1', 'arguments': '{}'},
+            {'type': 'function_call', 'name': 'run_shell', 'call_id': 'shell_1',
+             'arguments': '{"command":"printf first"}'},
+            {'type': 'function_call', 'name': 'run_shell', 'call_id': 'shell_2',
+             'arguments': '{"command":"printf second"}'},
+        ]
+        calls = [SimpleNamespace(**payload, model_dump=Mock(return_value=payload)) for payload in payloads]
+        with patch('shell_tool.input', side_effect=['yes', 'no']) as prompt, \
+                patch('shell_tool.run_command', return_value={'exit_code': 0}) as command:
+            run = self.run_app([response('', output=[reasoning, *calls]), response('done')],
+                               streaming=False, config={'PYTHON': 'true', 'SHELL': 'true'},
+                               inputs=['first\n', KeyboardInterrupt], python_runner=Mock(return_value='{}'))
+        self.assertEqual(prompt.call_count, 2)
+        command.assert_called_once_with(['/bin/sh', '-c', 'printf first'], 120)
+        history = run.client.calls[1]['input']
+        self.assertEqual(history[1:5], [reasoning_payload, *payloads])
+        self.assertEqual([item['call_id'] for item in history[5:]], ['python_1', 'shell_1', 'shell_2'])
+        self.assertFalse(json.loads(history[-1]['output'])['approved'])
