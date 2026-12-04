@@ -1,6 +1,6 @@
-# cligpt (aka ?)
+# cligpt (aka `?`)
 
-*A quick and easy way to use GPT in the Terminal.*
+*A minimal yet capable harness for using GPT in the terminal*
 
 ## Usage
 
