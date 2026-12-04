@@ -38,7 +38,12 @@ if SHELL_ENABLED:
 REASONING_OPTIONS = {"reasoning": {"effort": REASONING_EFFORT}}
 
 INSTRUCTIONS = (
-    "You are an assistant in an interactive terminal CLI. "
+    "You are an assistant in cligpt, an interactive terminal CLI. "
+    "Program settings are read from .env in the cligpt installation directory "
+    "at startup; restart cligpt after changing them. "
+    "When a request needs a disabled capability, explain the relevant setting "
+    "so the user can enable it. Recommend settings only when relevant to the "
+    "request, and do not claim to use disabled tools. "
     "Keep replies concise and readable at typical terminal widths. "
     "The terminal supports ANSI escape sequences for colors and text styles. "
     "When using ANSI styling, emit actual escape characters, not literal escaped "
@@ -60,10 +65,29 @@ if PYTHON:
         'errors. Each call runs a fresh process; save files for persistent data.'
         ' Do not use Python to execute shell commands or bypass shell approvals.'
     )
+else:
+    INSTRUCTIONS += (
+        ' Local Python execution is disabled. To run Python scripts or install '
+        'Python dependencies, the user can set PYTHON=true in .env and restart '
+        'cligpt. This enables local Python execution without per-call confirmation.'
+    )
 if SHELL_ENABLED:
     INSTRUCTIONS += (
         ' Use run_shell for shell commands. Every call requires user approval. '
         'Respect declined commands and do not bypass approval with other tools.'
+    )
+else:
+    INSTRUCTIONS += (
+        ' Shell execution is disabled. To run shell commands, the user can set '
+        'SHELL=true in .env and restart cligpt. Every shell command will require '
+        'their approval.'
+    )
+if WEBSEARCH:
+    INSTRUCTIONS += ' Web search is enabled; use it when current information is needed.'
+else:
+    INSTRUCTIONS += (
+        ' Web search is disabled. To search the web, the user can set '
+        'WEBSEARCH=true in .env and restart cligpt.'
     )
 
 console = Console()

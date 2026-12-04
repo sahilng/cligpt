@@ -16,6 +16,10 @@ Code blocks render without extra padding and preserve their original line breaks
 
 Set `REASONING_EFFORT` to a value supported by your model, such as `low`, `medium`, or `high`. If it is missing or blank, the app uses `low`.
 
+The assistant receives program context and the enabled tool settings so it can
+recommend relevant `.env` changes when a request needs Python, shell execution,
+or web search. Restart cligpt after changing these settings.
+
 Set `PYTHON=true` in `.env` to let cligpt write and run Python scripts and install
 dependencies as needed. It is disabled by default. Restart cligpt after changing
 the setting. Your model must support function calling.
