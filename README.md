@@ -1,6 +1,6 @@
 # cligpt (aka `?`)
 
-*A minimal yet capable harness for using AI models through OpenRouter in the terminal*
+*A minimal yet capable terminal-based AI harness*
 
 ## Usage
 
