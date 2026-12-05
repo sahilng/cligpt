@@ -1,14 +1,23 @@
 # cligpt (aka `?`)
 
-*A minimal yet capable harness for using GPT in the terminal*
+*A minimal yet capable harness for using AI models through OpenRouter in the terminal*
 
 ## Usage
 
 1. On macOS or Linux, install Python 3 with `pip` and `venv` support, then open a terminal in this repository.
-2. Copy the example configuration with `cp .env.example .env`. Edit `.env` to set your API key, model, reasoning effort, streaming, and web-search preferences.
+2. Copy the example configuration with `cp .env.example .env`. Edit `.env` to set your `OPENROUTER_API_KEY` from [OpenRouter](https://openrouter.ai/settings/keys), model, reasoning effort, streaming, and web-search preferences.
 3. Run `./run.sh` to launch cligpt. It creates a virtual environment if needed and installs dependencies automatically.
 4. To add the optional `?` shortcut, exit cligpt with `Ctrl-C`, then run `source shortcut.sh` from the repository in Bash or Zsh. This adds the alias to your shell configuration and activates it in the current shell.
 5. Use `?` in your terminal to launch cligpt from anywhere.
+
+Set `MODEL` in `.env` to an OpenRouter model ID (including its provider prefix).
+When missing or blank, it defaults to `openai/gpt-6-luna`, a low-cost default for
+chat, coding, and tool use. See [model details and current pricing](https://openrouter.ai/openai/gpt-6-luna).
+The CLI uses OpenRouter's Responses API through the OpenAI Python SDK; it requires
+an OpenRouter key, and `OPENAI_API_KEY` is no longer used.
+
+Set `WEBSEARCH=true` to enable OpenRouter's `openrouter:web_search` server tool.
+Searches may incur additional charges; see [OpenRouter's web-search documentation](https://openrouter.ai/docs/guides/features/server-tools/web-search).
 
 Set `MARKDOWN=false` to disable terminal markdown rendering. When `STREAM=true` and markdown rendering is enabled, responses render after completion so lists, code blocks, and tables format correctly.
 

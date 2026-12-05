@@ -21,8 +21,10 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 env_path = os.path.join(BASE_DIR, '.env')
 env_values = dotenv_values(env_path)
 
-OPENAI_API_KEY = env_values.get('OPENAI_API_KEY')
-MODEL = env_values.get('MODEL')
+OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
+DEFAULT_MODEL = 'openai/gpt-6-luna'
+OPENROUTER_API_KEY = (env_values.get('OPENROUTER_API_KEY') or '').strip()
+MODEL = (env_values.get('MODEL') or '').strip() or DEFAULT_MODEL
 STREAM = env_values.get('STREAM', '').lower().strip() == 'true'
 WEBSEARCH = env_values.get('WEBSEARCH', '').lower().strip() == 'true'
 PYTHON = (env_values.get('PYTHON') or '').lower().strip() == 'true'
@@ -30,7 +32,7 @@ SHELL_ENABLED = (env_values.get('SHELL') or '').lower().strip() == 'true'
 MARKDOWN = env_values.get('MARKDOWN', 'true').lower().strip() == 'true'
 REASONING_EFFORT = (env_values.get('REASONING_EFFORT') or '').lower().strip() or 'low'
 
-TOOLS = [{"type": "web_search"}] if WEBSEARCH else []
+TOOLS = [{"type": "openrouter:web_search"}] if WEBSEARCH else []
 if PYTHON:
     TOOLS.append(PYTHON_TOOL)
 if SHELL_ENABLED:
@@ -210,9 +212,9 @@ def request_response(client, model, messages):
 
 def main():
     try:
-        api_key = OPENAI_API_KEY or getpass('OPENAI_API_KEY=')
-        model = MODEL or input('MODEL=')
-        with OpenAI(api_key=api_key) as client:
+        api_key = OPENROUTER_API_KEY or getpass('OPENROUTER_API_KEY=')
+        model = MODEL
+        with OpenAI(api_key=api_key, base_url=OPENROUTER_BASE_URL) as client:
             print(f'{CYAN}{model} {MAGENTA}{REASONING_EFFORT}{RESET}')
             print(f'{GRAY}Enter twice to submit\n'
                   f'Ctrl-C to exit{RESET}')

@@ -67,7 +67,7 @@ class Client:
 class AppTest(unittest.TestCase):
     def run_app(self, results, *, streaming=True, markdown=True, websearch=True,
                 inputs=None, config=None, key_error=None, python_runner=None):
-        values = {'OPENAI_API_KEY': 'test', 'MODEL': 'test',
+        values = {'OPENROUTER_API_KEY': 'test', 'MODEL': 'test',
                   'STREAM': str(streaming), 'MARKDOWN': str(markdown),
                   'WEBSEARCH': str(websearch), 'REASONING_EFFORT': 'high'}
         values.update(config or {})
@@ -110,7 +110,10 @@ class AppTest(unittest.TestCase):
                     with self.subTest(streaming=streaming, markdown=markdown, websearch=websearch):
                         replies = [stream(), stream('followup')] if streaming else [response(), response('followup')]
                         run = self.run_app(replies, streaming=streaming, markdown=markdown, websearch=websearch)
+                        run.factory.assert_called_once_with(
+                            api_key='test', base_url='https://openrouter.ai/api/v1')
                         first, second = run.client.calls
+                        self.assertEqual(first['model'], 'test')
                         self.assertEqual(first['input'], [{'role': 'user', 'content': 'first\n'}])
                         self.assertEqual(second['input'], [
                             {'role': 'user', 'content': 'first\n'},
@@ -119,10 +122,25 @@ class AppTest(unittest.TestCase):
                         ])
                         self.assertEqual(first['stream'], streaming)
                         self.assertEqual(first['reasoning'], {'effort': 'high'})
-                        self.assertEqual(first['tools'], [{'type': 'web_search'}] if websearch else [])
+                        self.assertEqual(first['tools'], [{'type': 'openrouter:web_search'}] if websearch else [])
                         self.assertIn('Markdown rendering is ' + ('enabled' if markdown else 'disabled'), first['instructions'])
                         self.assertIn('answer', run.output)
                         self.assert_clean(run)
+
+    def test_missing_or_blank_model_uses_default_without_prompt(self):
+        for model in (None, '', '   '):
+            with self.subTest(model=model):
+                run = self.run_app([response()], streaming=False,
+                                   config={'MODEL': model}, inputs=['first\n', KeyboardInterrupt])
+                self.assertEqual(run.client.calls[0]['model'], 'openai/gpt-6-luna')
+                run.ordinary_input.assert_not_called()
+                self.assert_clean(run)
+
+    def test_openai_key_is_not_used_as_an_openrouter_credential(self):
+        run = self.run_app([], config={'OPENROUTER_API_KEY': '', 'OPENAI_API_KEY': 'old-key'},
+                           inputs=[KeyboardInterrupt])
+        run.getpass.assert_called_once_with('OPENROUTER_API_KEY=')
+        run.factory.assert_called_once_with(api_key='fake-key', base_url='https://openrouter.ai/api/v1')
 
     def test_completed_response_retains_all_streamed_text_parts(self):
         for markdown in (False, True):
@@ -203,15 +221,15 @@ class AppTest(unittest.TestCase):
         self.assert_clean(run)
 
     def test_missing_api_key_uses_hidden_prompt_instead_of_readline(self):
-        run = self.run_app([], config={'OPENAI_API_KEY': None}, inputs=[KeyboardInterrupt])
-        run.getpass.assert_called_once_with('OPENAI_API_KEY=')
+        run = self.run_app([], config={'OPENROUTER_API_KEY': None}, inputs=[KeyboardInterrupt])
+        run.getpass.assert_called_once_with('OPENROUTER_API_KEY=')
         run.ordinary_input.assert_not_called()
-        run.factory.assert_called_once_with(api_key='fake-key')
+        run.factory.assert_called_once_with(api_key='fake-key', base_url='https://openrouter.ai/api/v1')
         self.assertNotIn('fake-key', run.output)
         self.assert_clean(run)
 
     def test_interrupt_during_credential_prompt_exits_cleanly(self):
-        run = self.run_app([], config={'OPENAI_API_KEY': None}, key_error=KeyboardInterrupt())
+        run = self.run_app([], config={'OPENROUTER_API_KEY': None}, key_error=KeyboardInterrupt())
         run.factory.assert_not_called()
 
     def test_response_without_text_is_reported(self):
